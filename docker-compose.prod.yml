@@ -8,7 +8,8 @@
 #   - Removes host port binding for MariaDB (internal Docker network only).
 #   - Disables the local wpcli container so it NEVER rewrites URLs to http://localhost:8081.
 #   - Moves all MariaDB & WordPress credentials and URLs to root .env (no hardcoded local defaults).
-#   - Adds container log rotation, memory limits (tuned for 2 OCPU / 12 GB RAM), and backup status mount.
+#   - Adds container log rotation, CPU & memory limits (4 GB RAM total for containers on 2 OCPU / 12 GB host,
+#     leaving ~8 GB headroom for native PostgreSQL, Nginx, backups, and OS), and backup status mount.
 #   - Native PostgreSQL remains on the Oracle Linux host OS (port 5432), reached via host.docker.internal.
 
 x-logging: &default-logging
@@ -26,7 +27,7 @@ services:
       MYSQL_PASSWORD: ${WP_DB_PASSWORD:?Set WP_DB_PASSWORD in .env}
       MYSQL_ROOT_PASSWORD: ${WP_DB_ROOT_PASSWORD:?Set WP_DB_ROOT_PASSWORD in .env}
     command:
-      - --innodb-buffer-pool-size=512M
+      - --innodb-buffer-pool-size=384M
       - --max-connections=100
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
@@ -35,7 +36,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1536M
+          cpus: "0.50"
+          memory: 1024M
+        reservations:
+          cpus: "0.15"
+          memory: 384M
     logging: *default-logging
 
   wordpress:
@@ -60,7 +65,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1536M
+          cpus: "0.75"
+          memory: 1024M
+        reservations:
+          cpus: "0.20"
+          memory: 256M
     logging: *default-logging
 
   # Disabled in staging/production: never auto-rewrite DB URLs to localhost:8081.
@@ -78,13 +87,18 @@ services:
     volumes: !override
       - ./public_html:/var/www/html:z
     entrypoint: ["wp", "--path=/var/www/html"]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
 
   crm:
     ports: !override
       - "127.0.0.1:3001:3001"
     environment:
       NODE_ENV: production
-      NODE_OPTIONS: "--max-old-space-size=1536"
+      NODE_OPTIONS: "--max-old-space-size=960"
       CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-x-real-ip}
       CRM_BACKUP_STATUS_FILE: /backups/last_backup.json
     volumes: !override
@@ -99,13 +113,18 @@ services:
     deploy:
       resources:
         limits:
-          memory: 2048M
+          cpus: "0.75"
+          memory: 1280M
+        reservations:
+          cpus: "0.20"
+          memory: 384M
     logging: *default-logging
 
   n8n:
     ports: !override
       - "127.0.0.1:5678:5678"
     environment:
+      NODE_OPTIONS: "--max-old-space-size=512"
       N8N_HOST: 127.0.0.1
       N8N_PORT: 5678
       N8N_PROTOCOL: http
@@ -115,5 +134,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1536M
+          cpus: "0.35"
+          memory: 768M
+        reservations:
+          cpus: "0.10"
+          memory: 256M
     logging: *default-logging
