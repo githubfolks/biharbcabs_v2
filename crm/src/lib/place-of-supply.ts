@@ -14,7 +14,7 @@ import { round2 } from './fare-split';
  * well formed, leaves the place of supply unknown, and staff choose it on the Finance page.
  */
 
-export type PlaceOfSupplyBasis = 'RECIPIENT_GSTIN' | 'PICKUP_CITY' | 'STAFF';
+export type PlaceOfSupplyBasis = 'RECIPIENT_GSTIN' | 'PICKUP_CITY' | 'DRIVER_BASE_CITY' | 'STAFF';
 
 export class PlaceOfSupplyError extends DomainError {
   constructor(message: string, status = 409) {
@@ -101,6 +101,22 @@ export async function documentTaxSplit(customerGstin: string | null, pickupCity:
   }
 }
 
+/**
+ * Place of supply and split for a driver subscription plan invoice: the driver's location, from their base
+ * city through place_of_supply_cities (owner decision; drivers hold no GSTIN). Null when staff must choose.
+ */
+export async function planInvoiceTaxSplit(driverBaseCity: string | null, tax: number): Promise<DocumentTax | null> {
+  try {
+    const code = (await placeOfSupplyCities())[cityKey(driverBaseCity)];
+    if (!code) return null;
+    const supplierCode = await supplierStateCode();
+    return { supplierCode, placeOfSupply: { code, basis: 'DRIVER_BASE_CITY' }, split: splitGst(tax, supplierCode, code) };
+  } catch (err: any) {
+    console.error('[GST] Plan invoice place of supply not set:', err?.message);
+    return null;
+  }
+}
+
 /** A refund voucher or cancellation charge takes the place of supply of its receipt voucher. */
 export function inheritedTax(rv: { supplier_state_code?: string | null; place_of_supply_code?: string | null } | undefined, tax: number): DocumentTax | null {
   if (!rv?.supplier_state_code || !rv.place_of_supply_code) return null;
@@ -117,23 +133,46 @@ export const taxColumns = (t: DocumentTax | null) => [
   t?.split.cgst ?? null, t?.split.sgst ?? null, t?.split.igst ?? null,
 ];
 
-/** Documents staff can choose a place of supply for. Refund vouchers follow their receipt voucher. */
-export const SETTABLE_KINDS = ['TI', 'RV', 'CC'] as const;
+/**
+ * Documents staff can choose a place of supply for. Refund vouchers follow their receipt voucher.
+ * PI is a driver subscription plan invoice (TI series, kept in crm_plan_invoices).
+ */
+export const SETTABLE_KINDS = ['TI', 'RV', 'CC', 'PI'] as const;
 export type SettableKind = (typeof SETTABLE_KINDS)[number];
 
-/** Each kind: its table, number column and taxed amount. Fixed identifiers, never from input. */
-const KIND_SQL: Record<SettableKind, { table: string; number: string; tax: string; issued: string }> = {
-  TI: { table: 'crm_invoices', number: 'invoice_number', tax: 'tax_amount', issued: 'TRUE' },
-  RV: { table: 'crm_payment_links', number: 'receipt_voucher_number', tax: 'gst_amount', issued: 'd.receipt_voucher_number IS NOT NULL AND d.gst_amount IS NOT NULL' },
-  CC: { table: 'crm_cancellation_charges', number: 'invoice_number', tax: 'gst_amount', issued: "d.status = 'ISSUED' AND d.receipt_voucher_number IS NULL" },
+interface KindSql {
+  table: string; number: string; tax: string; issued: string;
+  /** FROM clause, the document aliased d; and the expressions for its booking, city, customer GSTIN, driver. */
+  from: string; bookingCode: string; city: string; gstin: string; driverName: string;
+}
+const bookingDoc = (table: string) => ({
+  table,
+  from: `${table} d JOIN crm_bookings b ON b.id = d.booking_id JOIN crm_customers c ON c.id = b.customer_id`,
+  bookingCode: 'b.booking_code', city: 'b.origin_city', gstin: "NULLIF(TRIM(c.gstin), '')", driverName: 'NULL',
+});
+
+/** Each kind: its table, number column, taxed amount and where its city comes from. Fixed identifiers, never from input. */
+const KIND_SQL: Record<SettableKind, KindSql> = {
+  TI: { ...bookingDoc('crm_invoices'), number: 'invoice_number', tax: 'tax_amount', issued: 'TRUE' },
+  RV: { ...bookingDoc('crm_payment_links'), number: 'receipt_voucher_number', tax: 'gst_amount', issued: 'd.receipt_voucher_number IS NOT NULL AND d.gst_amount IS NOT NULL' },
+  CC: { ...bookingDoc('crm_cancellation_charges'), number: 'invoice_number', tax: 'gst_amount', issued: "d.status = 'ISSUED' AND d.receipt_voucher_number IS NULL" },
+  PI: {
+    table: 'crm_plan_invoices', number: 'invoice_number', tax: 'tax_amount', issued: 'TRUE',
+    from: 'crm_plan_invoices d JOIN crm_drivers dr ON dr.id = d.driver_id',
+    bookingCode: 'NULL', city: 'dr.base_city', gstin: 'NULL', driverName: 'dr.full_name',
+  },
 };
 
 export interface DocumentAwaitingPlaceOfSupply {
   kind: SettableKind;
   id: number;
   number: string;
-  bookingCode: string;
+  /** The ride's booking; null for a plan invoice, which belongs to a driver. */
+  bookingCode: string | null;
+  /** The ride's pickup city, or for a plan invoice the driver's base city. */
   pickupCity: string;
+  /** For a plan invoice, the driver it was issued to. */
+  driverName: string | null;
   /** The customer gave a GSTIN that is not well formed (otherwise the pickup city is not listed). */
   customerGstin: string | null;
   tax: number;
@@ -148,22 +187,22 @@ export async function listDocumentsAwaitingPlaceOfSupply(): Promise<DocumentAwai
   const parts = SETTABLE_KINDS.map((kind) => {
     const k = KIND_SQL[kind];
     return `SELECT '${kind}' AS kind, d.id, d.${k.number} AS number, d.${k.tax} AS tax, d.created_at,
-                   b.booking_code, b.origin_city, NULLIF(TRIM(c.gstin), '') AS gstin
-            FROM ${k.table} d JOIN crm_bookings b ON b.id = d.booking_id JOIN crm_customers c ON c.id = b.customer_id
+                   ${k.bookingCode} AS booking_code, ${k.city} AS city, ${k.gstin} AS gstin, ${k.driverName} AS driver_name
+            FROM ${k.from}
             WHERE d.place_of_supply_code IS NULL AND ${k.issued}`;
   });
   const r = await query(`${parts.join(' UNION ALL ')} ORDER BY created_at, kind, id LIMIT 200`);
   return r.rows.map((x) => ({
-    kind: x.kind, id: Number(x.id), number: x.number, bookingCode: x.booking_code, pickupCity: x.origin_city,
-    customerGstin: x.gstin, tax: Number(x.tax), createdAt: x.created_at,
+    kind: x.kind, id: Number(x.id), number: x.number, bookingCode: x.booking_code, pickupCity: x.city ?? '',
+    driverName: x.driver_name, customerGstin: x.gstin, tax: Number(x.tax), createdAt: x.created_at,
   }));
 }
 
 /**
  * Staff choose the place of supply for a waiting document, which sets its GST split. A place of supply
  * already set is never changed. For a receipt voucher, its refund vouchers and cancellation charges
- * waiting for it get the same place of supply. With rememberCity, the pickup city is added to
- * place_of_supply_cities for later rides (a city already listed is never changed).
+ * waiting for it get the same place of supply. With rememberCity, the pickup city (for a plan invoice, the
+ * driver's base city) is added to place_of_supply_cities for later documents (a city already listed is never changed).
  */
 export async function setDocumentPlaceOfSupply(input: { kind: string; id: number; stateCode: string; rememberCity: boolean; adminId: number }):
   Promise<{ number: string; split: GstSplit; cityRemembered: boolean; documentsUpdated: number }> {
@@ -176,8 +215,8 @@ export async function setDocumentPlaceOfSupply(input: { kind: string; id: number
 
   const result = await withTransaction(async (client) => {
     const doc = (await client.query(
-      `SELECT d.id, d.${k.number} AS number, d.${k.tax} AS tax, d.place_of_supply_code, b.origin_city
-       FROM ${k.table} d JOIN crm_bookings b ON b.id = d.booking_id WHERE d.id = $1 AND ${k.issued} FOR UPDATE OF d`,
+      `SELECT d.id, d.${k.number} AS number, d.${k.tax} AS tax, d.place_of_supply_code, ${k.city} AS city
+       FROM ${k.from} WHERE d.id = $1 AND ${k.issued} FOR UPDATE OF d`,
       [input.id]
     )).rows[0];
     if (!doc) throw new PlaceOfSupplyError('Document not found', 404);
@@ -213,7 +252,7 @@ export async function setDocumentPlaceOfSupply(input: { kind: string; id: number
         }
       }
     }
-    return { number: doc.number as string, split, city: cityKey(doc.origin_city), documentsUpdated };
+    return { number: doc.number as string, split, city: cityKey(doc.city), documentsUpdated };
   });
 
   let cityRemembered = false;

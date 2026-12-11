@@ -327,15 +327,18 @@ export async function completeTripAndSettle(
     // has an invoice keeps its number, so a number is never replaced or skipped.
     const existingInvoice = (await client.query(`SELECT invoice_number FROM crm_invoices WHERE booking_id = $1 FOR UPDATE`, [input.bookingId])).rows[0];
     const invoiceNumber: string = existingInvoice?.invoice_number ?? (await nextDocumentNumber(client, 'TI'));
+    // The flat platform charge is billed on its own line, outside the taxable value and without GST
+    // (owner decision 11 Dec 2026, pending BiharCabs' CA). The cab fare line is the rest of the booked fare.
+    const platformCharge = round2(Number(b.tech_fee_amount || 0));
     const lineItems = [
-      { description: `Cab Fare (${b.origin_city} to ${b.destination_city || 'Local'})`, amount: baseFare },
+      { description: `Cab Fare (${b.origin_city} to ${b.destination_city || 'Local'})`, amount: round2(baseFare - platformCharge) },
     ];
     if (extraKmCharges > 0) lineItems.push({ description: 'Extra Kilometer Charges', amount: extraKmCharges });
     if (extraHourCharges > 0) lineItems.push({ description: 'Extra Hours Charges', amount: extraHourCharges });
     if (tollParking > 0) lineItems.push({ description: 'Toll & Parking (Actuals)', amount: tollParking });
+    if (platformCharge > 0) lineItems.push({ description: 'Platform Charge (no GST)', amount: platformCharge });
 
     // BiharCabs' sole customer invoice: Ride GST applies on ride fare + extras (excludes pass-through tolls & flat platform charge).
-    const platformCharge = Number(b.tech_fee_amount || 0);
     const invoiceTax = gstIncluded(Math.max(0, totalCustomerPayable - tollParking - platformCharge), rideGstPct);
     // Place of supply and CGST/SGST or IGST (Rule 46; Section 12(9) IGST Act). When it cannot be known
     // (unlisted pickup city, malformed customer GSTIN, BiharCabs' state not configured), the trip is still
@@ -344,8 +347,9 @@ export async function completeTripAndSettle(
     await client.query(
       `INSERT INTO crm_invoices
        (invoice_number, booking_id, line_items, subtotal, tax_amount, total_amount, created_at,
-        supplier_state_code, place_of_supply_code, place_of_supply_basis, cgst_amount, sgst_amount, igst_amount)
-       VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP, $7, $8, $9, $10, $11, $12)
+        supplier_state_code, place_of_supply_code, place_of_supply_basis, cgst_amount, sgst_amount, igst_amount,
+        platform_charge_amount)
+       VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP, $7, $8, $9, $10, $11, $12, $13)
        ON CONFLICT (booking_id) DO UPDATE
        SET invoice_number = EXCLUDED.invoice_number,
            line_items = EXCLUDED.line_items,
@@ -358,10 +362,12 @@ export async function completeTripAndSettle(
            cgst_amount = EXCLUDED.cgst_amount,
            sgst_amount = EXCLUDED.sgst_amount,
            igst_amount = EXCLUDED.igst_amount,
+           platform_charge_amount = EXCLUDED.platform_charge_amount,
            updated_at = CURRENT_TIMESTAMP`,
-      // subtotal = taxable value of the ride (excludes tolls), so subtotal + tax + tolls = total.
-      [invoiceNumber, input.bookingId, JSON.stringify(lineItems), round2(totalCustomerPayable - tollParking - invoiceTax), invoiceTax, totalCustomerPayable,
-        ...taxColumns(tax)]
+      // subtotal = taxable value of the ride (excludes tolls and the platform charge), so
+      // subtotal + tax + tolls + platform charge = total.
+      [invoiceNumber, input.bookingId, JSON.stringify(lineItems), round2(totalCustomerPayable - tollParking - platformCharge - invoiceTax), invoiceTax, totalCustomerPayable,
+        ...taxColumns(tax), platformCharge]
     );
 
     return {

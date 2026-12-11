@@ -218,6 +218,9 @@ export default function FinancialReportsPanel() {
                   <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
                     {summary.invoice_count ?? 0} <span className="text-xs font-normal text-slate-600">({summary.b2b_count ?? 0}/{summary.b2c_count ?? 0})</span>
                   </div>
+                  {summary.plan_invoice_count > 0 && (
+                    <div className="text-[11px] text-slate-600 mt-0.5">incl. {summary.plan_invoice_count} driver plan</div>
+                  )}
                 </div>
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
                   <div className="text-slate-600 font-semibold">Taxable Value</div>
@@ -339,7 +342,7 @@ export default function FinancialReportsPanel() {
                   <table className="min-w-full text-left text-xs">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase font-semibold">
                       <tr>
-                        <th className="px-3 py-2">Date</th>
+                        <th className="px-3 py-2">Completed On</th>
                         <th className="px-3 py-2 text-right">Rides</th>
                         <th className="px-3 py-2 text-right">GMV</th>
                         <th className="px-3 py-2 text-right">Ride GST</th>
@@ -387,7 +390,10 @@ export default function FinancialReportsPanel() {
                         <tr key={r.invoice_number} className="hover:bg-slate-50">
                           <td className="px-3 py-2 text-slate-900 font-semibold">{r.invoice_number}</td>
                           <td className="px-3 py-2 text-slate-700">{r.invoice_date}</td>
-                          <td className="px-3 py-2"><span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-bold">{r.supply_type}</span></td>
+                          <td className="px-3 py-2">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-bold">{r.supply_type}</span>
+                            {r.document_type === 'DRIVER_PLAN' && <div className="text-[11px] font-sans text-slate-600 mt-0.5">Driver plan</div>}
+                          </td>
                           <td className="px-3 py-2 font-sans text-slate-900">{r.customer_name}{r.customer_gstin ? ` (${r.customer_gstin})` : ''}</td>
                           <td className="px-3 py-2 text-slate-800">{r.place_of_supply_code}</td>
                           <td className="px-3 py-2 text-right">{fmtInr(r.taxable_value)}</td>

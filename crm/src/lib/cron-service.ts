@@ -417,7 +417,8 @@ export async function runUnpaidDuesGuardrails(): Promise<number> {
 
     const targetPhone = d.whatsapp_phone || d.phone;
     const unpaidAmount = Math.abs(Number(d.wallet_balance)).toFixed(2);
-    const upiLink = `upi://pay?pa=${revPolicy.company_upi_vpa}&pn=${encodeURIComponent(revPolicy.company_upi_name)}&am=${unpaidAmount}&cu=INR&tn=Dues-Driver-${d.id}`;
+    if (!revPolicy.company_upi_vpa) console.error('[Cron] revenue_protection_policy.company_upi_vpa is not set; dues notices omit the UPI address.');
+    const payBy = revPolicy.company_upi_vpa ? `Please clear your balance via UPI: ${revPolicy.company_upi_vpa}\n` : 'Please contact dispatch to clear your balance.\n';
 
     if (targetPhone) {
       const limit = `₹${Number(d.dynamic_leeway).toFixed(0)}`;
@@ -438,7 +439,7 @@ export async function runUnpaidDuesGuardrails(): Promise<number> {
         )
           : sendWhatsAppText(
           targetPhone,
-          `⚠️ Account Paused (Unpaid Dues: ₹${unpaidAmount}):\nYour balance exceeds the limit of ₹${Number(d.dynamic_leeway).toFixed(0)}.\nPlease clear your balance via UPI: ${revPolicy.company_upi_vpa}\nDispatch support: ${company.phone}`
+          `⚠️ Account Paused (Unpaid Dues: ₹${unpaidAmount}):\nYour balance exceeds the limit of ₹${Number(d.dynamic_leeway).toFixed(0)}.\n${payBy}Dispatch support: ${company.phone}`
         ),
       });
       restrictedCount++;

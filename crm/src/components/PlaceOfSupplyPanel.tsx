@@ -4,17 +4,18 @@ import { useCallback, useEffect, useState } from 'react';
 import { GST_STATES, stateLabel } from '@/lib/gst-states';
 
 interface WaitingDocument {
-  kind: "TI" | "RV" | "CC";
+  kind: "TI" | "RV" | "CC" | "PI";
   id: number;
   number: string;
-  bookingCode: string;
+  bookingCode: string | null;
   pickupCity: string;
+  driverName: string | null;
   customerGstin: string | null;
   tax: number;
   createdAt: string;
 }
 
-const KIND_LABEL: Record<WaitingDocument["kind"], string> = { TI: "Ride invoice", RV: "Receipt voucher", CC: "Cancellation charge" };
+const KIND_LABEL: Record<WaitingDocument["kind"], string> = { TI: "Ride invoice", RV: "Receipt voucher", CC: "Cancellation charge", PI: "Driver plan invoice" };
 const keyOf = (d: WaitingDocument) => `${d.kind}-${d.id}`;
 
 const STATE_OPTIONS = Object.keys(GST_STATES).sort((a, b) => GST_STATES[a].localeCompare(GST_STATES[b]));
@@ -102,8 +103,8 @@ export default function PlaceOfSupplyPanel() {
             <thead className="bg-slate-50 text-slate-600 text-xs font-semibold uppercase">
               <tr>
                 <th className="px-4 py-2">Document</th>
-                <th className="px-4 py-2">Booking</th>
-                <th className="px-4 py-2">Pickup city</th>
+                <th className="px-4 py-2">Booking / driver</th>
+                <th className="px-4 py-2">City</th>
                 <th className="px-4 py-2 text-right">GST</th>
                 <th className="px-4 py-2">State</th>
                 <th className="px-4 py-2" />
@@ -111,14 +112,15 @@ export default function PlaceOfSupplyPanel() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {invoices.map((inv) => {
-                const c = choice[keyOf(inv)] || { stateCode: '', remember: !inv.customerGstin };
+                const c = choice[keyOf(inv)] || { stateCode: '', remember: !inv.customerGstin && !!inv.pickupCity };
                 const set = (patch: Partial<typeof c>) => setChoice({ ...choice, [keyOf(inv)]: { ...c, ...patch } });
                 return (
                   <tr key={keyOf(inv)}>
                     <td className="px-4 py-2"><div className="text-[11px] text-slate-500">{KIND_LABEL[inv.kind]}</div><span className="font-mono text-xs">{inv.number}</span></td>
-                    <td className="px-4 py-2 font-mono text-xs">#{inv.bookingCode}</td>
+                    <td className="px-4 py-2 font-mono text-xs">{inv.bookingCode ? `#${inv.bookingCode}` : inv.driverName}</td>
                     <td className="px-4 py-2">
-                      {inv.pickupCity}
+                      {inv.pickupCity || <span className="text-[11px] text-rose-700">No base city on the driver</span>}
+                      {inv.kind === 'PI' && inv.pickupCity && <div className="text-[11px] text-slate-500">Driver&rsquo;s base city</div>}
                       {inv.customerGstin && <div className="text-[11px] text-rose-700">GSTIN not valid: {inv.customerGstin}</div>}
                     </td>
                     <td className="px-4 py-2 text-right">₹{inv.tax.toFixed(2)}</td>
@@ -127,10 +129,10 @@ export default function PlaceOfSupplyPanel() {
                         <option value="">Choose state…</option>
                         {STATE_OPTIONS.map((code) => <option key={code} value={code}>{stateLabel(code)}</option>)}
                       </select>
-                      {!inv.customerGstin && (
+                      {!inv.customerGstin && inv.pickupCity && (
                         <label className="flex items-center gap-1 mt-1 text-[11px] text-slate-600">
                           <input type="checkbox" checked={c.remember} onChange={(e) => set({ remember: e.target.checked })} />
-                          Remember {inv.pickupCity} for later rides
+                          Remember {inv.pickupCity} for later documents
                         </label>
                       )}
                     </td>

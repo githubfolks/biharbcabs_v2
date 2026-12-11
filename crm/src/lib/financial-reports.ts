@@ -94,10 +94,14 @@ export async function getRevenuePnlReport(range: DateRange) {
   const fromTs = `${range.from}T00:00:00+05:30`;
   const toTs = `${range.to}T23:59:59.999+05:30`;
 
+  // A ride is reported on the day it was completed, the same day its tax invoice is issued (billing.ts writes
+  // trip_completed_at and the invoice in one transaction), so the P&L and the GSTR-1 export agree on period.
+  // Older rows without a completion time fall back to the invoice date, then the booking date.
+  const rideDate = `COALESCE(b.trip_completed_at, i.created_at, b.created_at)`;
   const [dailyRes, incentivesRes, cancellationsRes] = await Promise.all([
     query(
       `SELECT
-         TO_CHAR((b.created_at AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS day,
+         TO_CHAR((${rideDate} AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS day,
          COUNT(*)::int AS rides_count,
          COALESCE(SUM(b.customer_total_fare), 0) AS gmv,
          COALESCE(SUM(b.customer_total_fare - b.ride_gst_amount), 0) AS pre_gst_fare,
@@ -109,8 +113,9 @@ export async function getRevenuePnlReport(range: DateRange) {
          COALESCE(SUM(b.cash_collected_by_driver), 0) AS cash_collected,
          COALESCE(SUM(b.advance_paid), 0) AS advance_online
        FROM crm_bookings b
+       LEFT JOIN crm_invoices i ON i.booking_id = b.id
        WHERE b.booking_status IN ('COMPLETED_SETTLED', 'COMPLETED_UNBILLED')
-         AND b.created_at BETWEEN $1::timestamptz AND $2::timestamptz
+         AND ${rideDate} BETWEEN $1::timestamptz AND $2::timestamptz
        GROUP BY 1
        ORDER BY 1 DESC`,
       [fromTs, toTs]
@@ -203,6 +208,12 @@ export async function getRevenuePnlReport(range: DateRange) {
   };
 }
 
+/** A SAC/HSN code as configured (4 to 8 digits), or PENDING when it is not set or not well formed. */
+export function sacOrPending(raw: unknown): string {
+  const code = String(raw ?? '').trim();
+  return /^\d{4,8}$/.test(code) ? code : 'PENDING';
+}
+
 // ==============================================================================
 // 2. GSTR-1 Ready Sales & Tax Register
 // ==============================================================================
@@ -210,8 +221,13 @@ export async function getGstr1Register(range: DateRange) {
   const fromTs = `${range.from}T00:00:00+05:30`;
   const toTs = `${range.to}T23:59:59.999+05:30`;
 
+  // One source per SAC, never a built-in default: the ride SAC is the one printed on ride invoices
+  // (company_billing_info.hsn_sac). Plan sales are a different service, so their SAC is set on its own
+  // (driver_plans_policy.plan_hsn_sac) and never borrowed from the ride SAC. A missing or malformed SAC shows PENDING.
   const billingInfo = await getSetting<{ hsn_sac?: string }>('company_billing_info', {});
-  const hsnSac = String(billingInfo?.hsn_sac || '996412');
+  const hsnSac = sacOrPending(billingInfo?.hsn_sac);
+  const plansPolicy = await getSetting<{ plan_hsn_sac?: string }>('driver_plans_policy', {});
+  const planHsnSac = sacOrPending(plansPolicy?.plan_hsn_sac);
 
   const res = await query(
     `SELECT
@@ -231,12 +247,41 @@ export async function getGstr1Register(range: DateRange) {
        COALESCE(i.sgst_amount, 0) AS sgst_amount,
        COALESCE(i.igst_amount, 0) AS igst_amount,
        i.tax_amount AS total_tax,
-       i.total_amount AS invoice_total
+       i.total_amount AS invoice_total,
+       i.platform_charge_amount AS untaxed_charges,
+       'RIDE' AS document_type,
+       i.created_at AS sort_at
      FROM crm_invoices i
      JOIN crm_bookings b ON b.id = i.booking_id
      JOIN crm_customers c ON c.id = b.customer_id
      WHERE i.created_at BETWEEN $1::timestamptz AND $2::timestamptz
-     ORDER BY i.created_at ASC, i.id ASC`,
+     UNION ALL
+     -- Driver subscription plan invoices (same TI series), issued to the driver.
+     SELECT
+       p.id,
+       p.invoice_number,
+       TO_CHAR((p.created_at AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD'),
+       NULL,
+       d.base_city,
+       NULL,
+       d.full_name,
+       '',
+       p.supplier_state_code,
+       p.place_of_supply_code,
+       p.place_of_supply_basis,
+       p.taxable_value,
+       COALESCE(p.cgst_amount, 0),
+       COALESCE(p.sgst_amount, 0),
+       COALESCE(p.igst_amount, 0),
+       p.tax_amount,
+       p.total_amount,
+       0,
+       'DRIVER_PLAN',
+       p.created_at
+     FROM crm_plan_invoices p
+     JOIN crm_drivers d ON d.id = p.driver_id
+     WHERE p.created_at BETWEEN $1::timestamptz AND $2::timestamptz
+     ORDER BY sort_at ASC, invoice_number ASC`,
     [fromTs, toTs]
   );
 
@@ -245,25 +290,28 @@ export async function getGstr1Register(range: DateRange) {
     return {
       invoice_number: r.invoice_number,
       invoice_date: r.invoice_date,
-      booking_code: r.booking_code,
+      document_type: r.document_type as 'RIDE' | 'DRIVER_PLAN',
+      booking_code: r.booking_code || '',
       supply_type: isB2B ? 'B2B' : 'B2C',
       customer_name: r.customer_name,
       customer_gstin: r.customer_gstin || '',
-      origin_city: r.origin_city,
+      origin_city: r.origin_city || '',
       place_of_supply_code: r.place_of_supply_code || 'PENDING',
-      hsn_sac: hsnSac,
+      hsn_sac: r.document_type === 'DRIVER_PLAN' ? planHsnSac : hsnSac,
       taxable_value: round2(r.taxable_value),
       cgst_amount: round2(r.cgst_amount),
       sgst_amount: round2(r.sgst_amount),
       igst_amount: round2(r.igst_amount),
       total_tax: round2(r.total_tax),
       invoice_total: round2(r.invoice_total),
+      untaxed_charges: round2(r.untaxed_charges),
     };
   });
 
   const summary = rows.reduce(
     (acc, r) => {
       acc.invoice_count += 1;
+      if (r.document_type === 'DRIVER_PLAN') acc.plan_invoice_count += 1;
       if (r.supply_type === 'B2B') acc.b2b_count += 1;
       else acc.b2c_count += 1;
       if (r.place_of_supply_code === 'PENDING') acc.pending_pos_count += 1;
@@ -273,10 +321,12 @@ export async function getGstr1Register(range: DateRange) {
       acc.igst_amount = round2(acc.igst_amount + r.igst_amount);
       acc.total_tax = round2(acc.total_tax + r.total_tax);
       acc.invoice_total = round2(acc.invoice_total + r.invoice_total);
+      acc.untaxed_charges = round2(acc.untaxed_charges + r.untaxed_charges);
       return acc;
     },
     {
       invoice_count: 0,
+      plan_invoice_count: 0,
       b2b_count: 0,
       b2c_count: 0,
       pending_pos_count: 0,
@@ -286,6 +336,7 @@ export async function getGstr1Register(range: DateRange) {
       igst_amount: 0,
       total_tax: 0,
       invoice_total: 0,
+      untaxed_charges: 0,
     }
   );
 
@@ -639,7 +690,7 @@ export function formatReportAsCsv(
         filename: `biharcabs-pnl-${suffix}.csv`,
         csv: toCsv(
           [
-            'Date (IST)',
+            'Completed On (IST)',
             'Completed Rides',
             'GMV (INR)',
             'Pre-GST Fare (INR)',
@@ -687,6 +738,8 @@ export function formatReportAsCsv(
             'IGST (INR)',
             'Total Tax (INR)',
             'Invoice Total (INR)',
+            'Document Type',
+            'Platform Charge, no GST (INR)',
           ],
           (data.rows || []).map((r: any) => [
             r.invoice_number,
@@ -704,6 +757,8 @@ export function formatReportAsCsv(
             r.igst_amount,
             r.total_tax,
             r.invoice_total,
+            r.document_type === 'DRIVER_PLAN' ? 'Driver plan' : 'Ride',
+            r.untaxed_charges,
           ])
         ),
       };

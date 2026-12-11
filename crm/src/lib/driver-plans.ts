@@ -6,6 +6,7 @@ import { createPaymentLink } from './razorpay';
 import { getDriverPlansPolicy, getRevenueProtectionPolicy, getSplitRules } from './settings';
 import { gstIncluded, round2, splitFare } from './fare-split';
 import { nextDocumentNumber } from './gst-documents';
+import { planInvoiceTaxSplit, taxColumns } from './place-of-supply';
 
 /**
  * Driver Subscription Plans: prepaid commission balance by ride type (Local, Outstation, Premium).
@@ -329,8 +330,9 @@ export async function activateDriverPlanFromPayment(
 
   let activePlanId = driverPlanId;
   let newBalance = addedBalance;
+  const isTopUp = Boolean(live && live.plan_code === pending.plan_code);
 
-  if (live && live.plan_code === pending.plan_code) {
+  if (isTopUp) {
     // Top-up on the same plan
     activePlanId = Number(live.id);
     newBalance = round2(Number(live.balance_remaining) + addedBalance);
@@ -414,6 +416,19 @@ export async function activateDriverPlanFromPayment(
       [driverPlanId, driverId, addedBalance, newBalance, carryReserved, paymentRef, `Plan purchase (Invoice ${invoiceNumber}, GST ₹${gstAmount.toFixed(2)})`]
     );
   }
+
+  // The tax invoice itself, so it is reported in the GSTR-1 register with its place of supply (the driver's
+  // base city; an unlisted city leaves it for staff to choose on the Finance page).
+  const baseCity = (await client.query(`SELECT base_city FROM crm_drivers WHERE id = $1`, [driverId])).rows[0]?.base_city ?? null;
+  const tax = await planInvoiceTaxSplit(baseCity, gstAmount);
+  await client.query(
+    `INSERT INTO crm_plan_invoices
+     (invoice_number, driver_plan_id, driver_id, plan_name, purchase_type, payment_reference, gst_pct, taxable_value, tax_amount, total_amount,
+      supplier_state_code, place_of_supply_code, place_of_supply_basis, cgst_amount, sgst_amount, igst_amount)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+    [invoiceNumber, activePlanId, driverId, pending.plan_name, isTopUp ? 'TOPUP' : 'PURCHASE', paymentRef, gstPct, addedBalance, gstAmount, round2(amountPaid),
+      ...taxColumns(tax)]
+  );
 
   await client.query(
     `INSERT INTO crm_payments_ledger (driver_id, transaction_type, direction, payment_channel, amount, reference_id, notes)

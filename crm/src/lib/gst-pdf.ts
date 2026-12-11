@@ -60,6 +60,8 @@ interface PdfModel {
   taxableValue: number;
   tax: TaxedDoc;
   ratePct: number;
+  /** Charges billed outside the taxable value without GST (the ride's flat platform charge). */
+  untaxed?: { label: string; amount: number }[];
   totalLabel: string;
   total: number;
 }
@@ -86,11 +88,13 @@ async function load(kind: GstDocumentKind, id: number): Promise<PdfModel> {
   if (kind === 'TI') {
     const r = await one(`SELECT i.*, ${BOOKING_SQL} FROM crm_invoices i JOIN crm_bookings b ON b.id = i.booking_id
                          JOIN crm_customers c ON c.id = b.customer_id WHERE i.id = $1`);
-    const tolls = round2(Number(r.total_amount) - Number(r.subtotal) - Number(r.tax_amount));
+    const platformCharge = round2(Number(r.platform_charge_amount || 0));
+    const tolls = round2(Number(r.total_amount) - Number(r.subtotal) - Number(r.tax_amount) - platformCharge);
     return {
       ...common(r), title: 'TAX INVOICE', number: r.invoice_number, date: r.created_at, references: [],
       lines: (r.line_items || []).map((x: any) => ({ description: x.description, amount: Number(x.amount) })),
       taxableValue: Number(r.subtotal), ratePct: rateFrom(Number(r.tax_amount), Number(r.subtotal)),
+      untaxed: platformCharge > 0 ? [{ label: 'Platform charge (no GST)', amount: platformCharge }] : [],
       totalLabel: tolls > 0 ? 'Total (incl. tolls/parking at actuals, no GST)' : 'Total', total: Number(r.total_amount),
     };
   }
@@ -201,6 +205,7 @@ function render(company: any, m: PdfModel, tax: { label: string; amount: number 
     };
     row('Taxable value', m.taxableValue);
     for (const t of tax) row(`${t.label} (included)`, t.amount);
+    for (const u of m.untaxed || []) row(u.label, u.amount);
     row(m.totalLabel, m.total, true);
 
     doc.font('Helvetica').fontSize(9).fillColor('#333333')

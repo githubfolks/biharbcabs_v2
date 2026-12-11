@@ -86,8 +86,13 @@ Work through these in order. Each feature section below has the detail; this lis
 ### 1. Database (native PostgreSQL)
 - [ ] **Back up first:** `pg_dump -Fc biharcabs_crm > biharcabs_crm_$(date +%F).dump`
 - [ ] **See which migrations have run:** `SELECT version FROM crm_schema_migrations ORDER BY version;` (migrations 08 onwards record themselves).
-- [ ] **Apply the missing ones in order**, up to **32**: `psql -v ON_ERROR_STOP=1 -d biharcabs_crm -f crm-design/NN_name.sql`. Each one from 08 on is safe to run again.
-- [ ] **Migrations before code.** Apply them **before** the new code starts. From migration 26 on, the code writes to tables and columns the migrations add. Without 26, no GST document number can be issued, so **trip settlement and advance payments fail**. Without 27 and 28, settlement and payments fail on the new place-of-supply columns. Without 29, the document send step fails (other jobs carry on). Without 30, driver onboarding still works but the driver Status dialog fails. Without 31, **dispatch and the document expiry jobs fail** (they read the new `removed_at` column), as do the driver list, CRM onboarding and activation. Without 32, **dispatch fails** (it reads the new `offers_paused` column).
+- [ ] **Apply the missing ones in order**, up to **52**: `psql -v ON_ERROR_STOP=1 -d biharcabs_crm -f crm-design/NN_name.sql`. Each one from 08 on is safe to run again.
+- [ ] **Migrations before code.** Apply them **before** the new code starts. From migration 26 on, the code writes to tables and columns the migrations add. Without 26, no GST document number can be issued, so **trip settlement and advance payments fail**. Without 27 and 28, settlement and payments fail on the new place-of-supply columns. Without 29, the document send step fails (other jobs carry on). Without 30, driver onboarding still works but the driver Status dialog fails. Without 31, **dispatch and the document expiry jobs fail** (they read the new `removed_at` column), as do the driver list, CRM onboarding and activation. Without 32, **dispatch fails** (it reads the new `offers_paused` column). Without 49, **driver plan purchases fail** (they write a plan invoice to `crm_plan_invoices`). Without 51, **trip settlement fails** (it writes `crm_invoices.platform_charge_amount`).
+- [ ] **Migrations 49 to 52 (GST fixes, Dec 2026):** run them as `postgres`, so the app role gets access to the new `crm_plan_invoices` table through the default privileges.
+  - **49** adds plan invoices and copies in earlier plan purchases. **Run it once more after the new code is up**: a plan bought between the migration and the restart is copied in then. The migration runner skips it once recorded, so use `psql -f` directly. It prints how many plan purchases still have no invoice row; that should be 0.
+  - **50** sets GST on commission to 0 (owner decision, 11 Dec 2026, until the CA rules).
+  - **51** prints how many issued ride invoices count the ₹10 platform charge in their taxable value. They are not rewritten; review them with the CA.
+  - **52** sets the UPI payee name to the legal name in billing settings.
 - [ ] **Check the GST migrations:**
   - `SELECT * FROM crm_document_counters ORDER BY series, financial_year;` should show this year's `RV`, `RF` and `CC` counters at the last numbers already issued (migration 26). `TI` starts at 1.
   - `SELECT setting_value FROM crm_settings WHERE setting_key = 'cancellation_policy';` should show `cancellation_charge_gst_pct` 5.
@@ -141,6 +146,12 @@ Work through these in order. Each feature section below has the detail; this lis
 - [ ] **Finance summary cards:**
   - **Completed rides only:** Facilitation, GST on Rides and Tech Fees now count only completed rides, not rides that are only assigned or in progress. Expect those totals to be **lower** than before the deploy. They no longer move as rides are assigned or cancelled.
   - **GST card:** the old "Statutory 18% GST" card is now **GST on Rides**. It shows its two parts: 5% ride GST (Sec 9(5)), and 18% on commission and the tech fee.
+- [ ] **GST fixes (Dec 2026), pending the CA's review:**
+  - **No GST on commission:** none has been charged since 24 Nov 2026, and the setting is now 0 too.
+  - **Platform charge:** the ₹10 is billed on its own invoice line, with no GST and outside the taxable value.
+  - **Driver plan invoices:** they are in the GSTR-1 export (marked "Driver plan"), with place of supply from the driver's base city.
+  - **SAC:** the export shows PENDING where none is set. Rides use `company_billing_info.hsn_sac`; plans need `driver_plans_policy.plan_hsn_sac`.
+  - **P&L dates:** rides are grouped by completion date, the same as the invoice date in GSTR-1.
 
 ### 6c. Tell staff
 - [ ] **Phones:** the CRM now works on a phone. Tap the menu button (top left) to open the menu.

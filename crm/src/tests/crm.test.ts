@@ -912,7 +912,7 @@ describe('BiharCabs Operational CRM Core Engine Tests', () => {
       platform_commission_pct: 10.0,
       customer_convenience_fee: 39.0,
       tech_fee_amount: 10.0,
-      gst_on_commission_pct: 18.0,
+      gst_on_commission_pct: 0,
       dynamic_credit_limits: {
         probation_or_new: 350.0,
         standard: 1200.0,

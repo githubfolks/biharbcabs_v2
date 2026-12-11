@@ -4,6 +4,7 @@ import {
   classifyAgingBucket,
   computeNetPlatformRevenue,
   resolveDateRange,
+  sacOrPending,
   toCsv,
 } from '../lib/financial-reports';
 
@@ -52,4 +53,12 @@ test('toCsv escapes quotes/commas and neutralizes spreadsheet formula injection'
   assert.equal(lines[0], 'Name,Amount,Note');
   assert.equal(lines[1], '"Ravi, ""Kumar""",1250.5,"\'=HYPERLINK(""http://evil"")"');
   assert.equal(lines[2], "Amit,-50,'+cmd");
+});
+
+test('sacOrPending returns the configured SAC, or PENDING; never a built-in code', () => {
+  assert.equal(sacOrPending('996601'), '996601');
+  assert.equal(sacOrPending(' 9964 '), '9964');
+  for (const bad of [undefined, null, '', '   ', 'SAC996601', '99-66', '996601234', '123']) {
+    assert.equal(sacOrPending(bad), 'PENDING', String(bad));
+  }
 });

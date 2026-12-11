@@ -4,7 +4,7 @@ import { PlaceOfSupplyError, setDocumentPlaceOfSupply } from '@/lib/place-of-sup
 
 export const dynamic = 'force-dynamic';
 
-/** Choose a waiting document's place of supply (kind TI, RV or CC): { stateCode: "10", rememberCity?: boolean }. */
+/** Choose a waiting document's place of supply (kind TI, RV, CC, or PI for a driver plan invoice): { stateCode: "10", rememberCity?: boolean }. */
 export async function POST(req: NextRequest, { params }: { params: { kind: string; id: string } }) {
   const auth = await requireAdmin(req, 'gst_documents.manage');
   if (auth instanceof NextResponse) return auth;

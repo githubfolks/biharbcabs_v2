@@ -274,8 +274,9 @@ export async function getRevenueProtectionPolicy(): Promise<RevenueProtectionPol
     elite_min_trips: Number(raw.elite_min_trips ?? 25),
     standard_min_rating: Number(raw.standard_min_rating ?? 4.20),
     standard_min_trips: Number(raw.standard_min_trips ?? 5),
-    company_upi_vpa: String(raw.company_upi_vpa || 'biharcabs@icici'),
-    company_upi_name: String(raw.company_upi_name || 'BiharCabs Private Limited'),
+    // No built-in payee: an unset UPI address or name stays empty, never someone else's account.
+    company_upi_vpa: String(raw.company_upi_vpa ?? '').trim(),
+    company_upi_name: String(raw.company_upi_name ?? '').trim(),
     enable_digital_only_soft_mode: Boolean(raw.enable_digital_only_soft_mode ?? false),
     min_dues_for_micro_recharge: Number(raw.min_dues_for_micro_recharge ?? 50.0),
     target_security_reserve: Number(raw.target_security_reserve ?? 500.0),

@@ -49,7 +49,8 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
          b.wp_vehicle_code,
          b.customer_total_fare,
          b.ride_gst_amount,
-         (b.customer_total_fare - b.ride_gst_amount) AS taxable_value,
+         -- The flat platform charge is billed without GST, outside the taxable value.
+         (b.customer_total_fare - b.ride_gst_amount - COALESCE(b.tech_fee_amount, 0)) AS taxable_value,
          i.invoice_number
        FROM crm_bookings b
        JOIN crm_customers c ON c.id = b.customer_id
