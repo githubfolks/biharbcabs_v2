@@ -134,7 +134,7 @@ Work through these in order. Each feature section below has the detail; this lis
 - [ ] **Older documents:** everything issued before migration 29 is `NOT_SENT` and is never sent automatically. If a customer asks for one, search its booking code under **Finance → GST Documents**, download the PDF and send it.
 
 ### 6. Tell drivers
-- [ ] **GST:** drivers now bear the 5% ride GST, and pay 18% GST on commission plus the tech fee (₹10 becomes ₹11.80). See [GST](#gst-per-biharcabs-ca).
+- [ ] **GST:** drivers bear the 5% ride GST. No GST is charged on their commission (none since 24 Nov 2026; owner decision 11 Dec 2026, until the CA rules). See [GST](#gst-per-biharcabs-ca).
 - [ ] **Streak bonus:** only rides of at least ₹700 count, and every driver's streak starts again from 0.
 - [ ] **Rides:** a driver can no longer hold two rides whose pickups are less than 4 hours apart.
 - [ ] **Joining:** drivers who join on WhatsApp now wait for BiharCabs to check their documents before they get ride offers.
@@ -145,7 +145,7 @@ Work through these in order. Each feature section below has the detail; this lis
 - [ ] **Tax split:** invoices and vouchers now show CGST + SGST within Bihar, or IGST for other states, by place of supply.
 - [ ] **Finance summary cards:**
   - **Completed rides only:** Facilitation, GST on Rides and Tech Fees now count only completed rides, not rides that are only assigned or in progress. Expect those totals to be **lower** than before the deploy. They no longer move as rides are assigned or cancelled.
-  - **GST card:** the old "Statutory 18% GST" card is now **GST on Rides**. It shows its two parts: 5% ride GST (Sec 9(5)), and 18% on commission and the tech fee.
+  - **GST card:** the old "Statutory 18% GST" card is now **GST on Rides**. It shows the 5% ride GST (Sec 9(5)), and GST on commission only when there is any (none while `gst_on_commission_pct` is 0).
 - [ ] **GST fixes (Dec 2026), pending the CA's review:**
   - **No GST on commission:** none has been charged since 24 Nov 2026, and the setting is now 0 too.
   - **Platform charge:** the ₹10 is billed on its own invoice line, with no GST and outside the taxable value.
@@ -385,8 +385,9 @@ DATABASE_URL=postgresql://localhost/biharcabs_crm_test npx tsx --test src/tests/
 ## GST (per BiharCabs' CA)
 
 - **Ride fare:** BiharCabs is liable under CGST Sec 9(5) for GST on the full fare, at `company_billing_info.tax_percentage` (5%). Quoted fares include it, and the **driver bears it**: it is part of BiharCabs' share of each ride (owner decision).
-- **Commission + ₹10 tech fee** charged to the driver: 18% GST on both together, **added on top** (`gst_on_commission_pct`). The ₹10 fee becomes ₹11.80.
-- **BiharCabs' share** = ride GST + commission + tech fee + 18% GST on (commission + tech fee). The formula is in `src/lib/fare-split.ts` and is used by every booking and by return-trip discounts. On a ₹2,500 ride at 3%: 119.05 + 75 + 10 + 15.30 = ₹219.35, and the driver keeps ₹2,280.65.
+- **Commission:** `platform_commission_pct` (10%) of the fare before GST, deducted from the driver. **No GST is charged on it**: the code has charged none since 24 Nov 2026, and `gst_on_commission_pct` is 0 (owner decision 11 Dec 2026, until the CA rules; migration 50). Before 24 Nov, 18% was added on top.
+- **₹10 platform charge:** paid by the customer on top of the fare, with no GST. It is billed on its own invoice line, outside the taxable value (owner decision 11 Dec 2026, pending the CA).
+- **BiharCabs' share** = ride GST + commission + platform charge. The formula is in `src/lib/fare-split.ts` and is used by every booking and by return-trip discounts. On a fare of ₹2,000 before GST: the customer pays 2,000 + 100 GST + 10 = ₹2,110; BiharCabs' share is 100 + 200 + 10 = ₹310, and the driver keeps ₹1,800.
 - **Customer invoice** (BiharCabs is the sole issuer): shows the taxable value and the GST included. Extra km/hour charges carry ride GST, which is added to the driver's share at settlement. Tolls/parking are passed through without GST.
 - **Customer advance:** 18% GST is due when it is received (`advance_gst_pct`; the rate is not determinable at receipt, per CA). It is recorded on the payment link and booking, with a consecutive receipt voucher number (`RV<FY><serial>`).
 - **Invalid or missing GST rates stop pricing** with an error; a rate never silently falls back to 0%.
